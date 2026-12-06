@@ -621,6 +621,8 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
       The scan number and the spectrum file are taken from the spectrum title.
       The spectrum title may be followed by annotations, e.g.
       ``'run.1633.1633.4 MSn:"707.85" RTmin:"16.78" File:"run.raw", NativeID:"... scan=1633"'``.
+      It may be followed by ``"~run"``, which is then ignored. A scan number of the native ID
+      that differs from the title's is an error.
     - ``file|scan`` (StavroX), e.g. ``"3324_AJ_Dimer-Tryp|3953"``.
     - A spectrum title alone, e.g. ``"run.9005.9005.3"``.
     - A spectrum title of a SCIEX file, e.g. ``'Locus:1.1.1.1409.10 File:"run.wiff"'``. It
@@ -631,13 +633,29 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
       It gives the precursor (``Id``), the merged frames (``#``) and a mobility scan, but no
       scan number: as for SCIEX titles, the scan number is ``None`` and the whole title is the
       spectrum file.
+    - A spectrum title of a Bruker timsTOF file whose native ID names merged spectra, frames
+      or PASEF, e.g.
+      ``'run.10158.10158.3 File:"run.d", NativeID:"merged=54255 frame=15456 ..."~run'`` or
+      ``'File:"run.d",NativeID:"scan=10208,Cmpd 10231, +PASEF(705.7219), ..."'``. Its
+      numbers index merged spectra, frames and mobility scans, and the title's number may
+      differ from the native ID's: no scan number is taken from it, and the whole title is
+      the spectrum file, as for the timsTOF titles above.
+    - A DTA file name, ``run.first.last.charge.dta`` (e.g. ``"run.10058.10058.3.dta"``), or with
+      one more number (e.g. ``"run.10058.10058.6.4.dta"``) when the first reading gives a first
+      scan after the last: the first scan number and the run.
     - No spectrum title (``"N/A"``): the scan number is ``None`` and the spectrum file is an
       empty string.
 
     The scan number may be a range of merged scans, e.g. ``"9512-9606"``, or a list of merged
-    scans, e.g. ``"NS=2247,2252,2254-2257~run"``, of which the first scan is returned. A leading
+    scans, e.g. ``"NS=2247,2252,2254-2257~run"``, of which the first scan is returned, and it
+    may be written as a decimal number with a zero fraction, e.g. ``"48443.0"`` (a column read
+    as numbers). A leading
     parenthesized annotation, e.g. ``"(-1) "``, a leading ``"NS="``, and a leading ``"sn"`` of
     the scan number, e.g. ``"NS=sn10318~run"``, are ignored.
+
+    Any other value gives no scan number: the scan number is ``None`` and the whole value
+    (without a leading parenthesized annotation) is the spectrum file, so a spectrum is still
+    told apart from the others by its title.
 
     Parameters
     ----------
@@ -649,12 +667,12 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
     tuple of str or None, str
         The scan number and the spectrum file. The spectrum file is an empty string if
         it is not given. The scan number is ``None`` for a SCIEX or timsTOF spectrum title,
-        and if no spectrum title is given.
+        for a value it cannot be read from, and if no spectrum title is given.
 
     Raises
     ------
-    IndexError
-        If the spectrum title could not be parsed.
+    ValueError
+        If the scan numbers of a spectrum title and of its native ID differ.
 
     Notes
     -----
@@ -663,10 +681,43 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
     value = re.sub(r"^\(.*?\)", "", str(scan_nr_and_file).strip()).strip()
     if value in ["", "nan", "N/A"]:
         return None, ""
-    if value.startswith("Locus:") or re.match(r"[\d, ]+ \+MS2\(", value):
+    if (
+        value.startswith("Locus:")
+        or re.match(r"[\d, ]+ \+MS2\(", value)
+        or re.search(r'NativeID:"[^"]*(\bmerged=|\bframe=|\+PASEF)', value)
+    ):
         return None, value
+    try:
+        scan_nr, spectrum_file = __split_merox_title(value)
+    except IndexError:
+        return None, value
+    try:
+        __parse_int(scan_nr)
+    except ValueError:
+        return None, value
+    return scan_nr, spectrum_file
+
+
+def __split_merox_title(value: str) -> Tuple[str, str]:
+    r"""Helper function of ``__split_merox_scan_number()``: the scan number and spectrum file
+    of a value that is not a SCIEX or timsTOF title.
+
+    Raises
+    ------
+    IndexError
+        If the spectrum title could not be parsed.
+    ValueError
+        If the scan numbers of the spectrum title and of its native ID differ.
+    """
     value = re.sub(r"^NS=", "", value)
-    if "~" in value:
+    # run.first.last.charge.dta, or with one more number (run.10058.10058.6.4.dta) when
+    # that reading gives a first scan after the last
+    dta = re.fullmatch(r"(.+)\.(\d+)\.(\d+)\.\d+\.dta", value)
+    if dta is None or int(dta.group(2)) > int(dta.group(3)):
+        dta = re.fullmatch(r"(.+)\.(\d+)\.(\d+)\.\d+\.\d+\.dta", value)
+    if dta is not None and int(dta.group(2)) <= int(dta.group(3)):
+        return dta.group(2), dta.group(1)
+    if "~" in value and " File:" not in value.split("~")[0]:
         scan_nr, spectrum_file = value.split("~")[0], value.split("~")[1]
     elif re.fullmatch(r"(.+)\|(\d+)", value):
         spectrum_file, scan_nr = value.rsplit("|", 1)
@@ -679,7 +730,7 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
         scan_nr, spectrum_file = title.group(2), title.group(1)
         native_scan = re.search(r'NativeID:"[^"]*\bscan=(\d+)', value)
         if native_scan is not None and int(native_scan.group(1)) != int(scan_nr):
-            raise IndexError(
+            raise ValueError(
                 f"Scan number of spectrum title and native ID differ in {value}!"
             )
     elif re.fullmatch(r"(.+)\.(\d+)\.\d+\.\d+", value):
@@ -688,7 +739,8 @@ def __split_merox_scan_number(scan_nr_and_file: str) -> Tuple[Optional[str], str
     else:
         scan_nr, spectrum_file = value, ""
     scan_nr = re.sub(r"^sn", "", scan_nr.split(",")[0].split("-")[0].strip())
-    return scan_nr.strip(), spectrum_file.strip()
+    scan_nr = re.sub(r"^(\d+)\.0*$", r"\1", scan_nr.strip())
+    return scan_nr, spectrum_file.strip()
 
 
 def __get_merox_scan_number(scan_nr_and_file: str) -> Optional[int]:
@@ -698,7 +750,8 @@ def __get_merox_scan_number(scan_nr_and_file: str) -> Optional[int]:
     described in ``__split_merox_scan_number()``, e.g. scan number and spectrum file
     delimted by the tilde (wave) sign. If the scan number is a range of merged scans
     the first scan number is returned. A SCIEX or timsTOF spectrum title contains no scan
-    number, ``None`` is returned, as it is if no spectrum title is given.
+    number, ``None`` is returned, as it is for a value no scan number can be read from and if
+    no spectrum title is given.
 
     Parameters
     ----------
@@ -713,7 +766,7 @@ def __get_merox_scan_number(scan_nr_and_file: str) -> Optional[int]:
     Raises
     ------
     RuntimeError
-        If the scan number could not be parsed.
+        If the scan numbers of a spectrum title and of its native ID differ.
 
     Notes
     -----
@@ -750,7 +803,7 @@ def __get_merox_spectrum_file(scan_nr_and_file: str) -> str:
     Raises
     ------
     RuntimeError
-        If the spectrum file could not be parsed.
+        If the scan numbers of a spectrum title and of its native ID differ.
 
     Notes
     -----
@@ -994,9 +1047,12 @@ def read_merox(
     If MeroX reports a range of merged scans, the first scan number is used. If the scan
     number is reported without a spectrum file, the spectrum file is an empty string.
     Spectrum titles of SCIEX files, e.g. ``'Locus:1.1.1.1409.10 File:"run.wiff"'``, and of
-    Bruker timsTOF files, e.g. ``"11238 +MS2(650.0308), ... #17538-17540|...|Id=11238|...~run"``,
+    Bruker timsTOF files, e.g. ``"11238 +MS2(650.0308), ... #17538-17540|...|Id=11238|...~run"``
+    or ``'run.10158.10158.3 File:"run.d", NativeID:"merged=54255 frame=15456 ..."~run'``,
     contain no scan number: the scan number is ``None`` and the spectrum file is the whole title,
-    which identifies the spectrum. StavroX writes the scan number as ``file|scan``.
+    which identifies the spectrum. So is any other value no scan number can be read from.
+    StavroX writes the scan number as ``file|scan``, a DTA file name gives its first scan number
+    (``run.10058.10058.3.dta``), and a scan number written as ``48443.0`` is read as 48443.
     If MeroX reports a range of retention times for merged scans, the start of the range
     is used. Tables without the column "Retention time in sec" are read without retention
     times (``None``).
