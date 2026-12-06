@@ -580,6 +580,73 @@ def test9():
         ),
         # no spectrum title (PRIDE deposit PXD021872)
         ("N/A", None, ""),
+        # Bruker timsTOF spectrum titles with native IDs (PRIDE deposits PXD067659,
+        # PXD064795): the title's number and the native ID's differ, no scan number
+        (
+            "(-1) 20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671.10158.10158.3 "
+            'File:"20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671.d", '
+            'NativeID:"merged=54255 frame=15456 scanStart=1011 scanEnd=1035"'
+            "~20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671",
+            None,
+            "20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671.10158.10158.3 "
+            'File:"20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671.d", '
+            'NativeID:"merged=54255 frame=15456 scanStart=1011 scanEnd=1035"'
+            "~20250527_p-Tau_ARA_DSBU_t0_12_GC1_1_5671",
+        ),
+        (
+            'File:"20250314_0313prep_BSA1_59ev95ev_BD1_1_480.d",NativeID:"scan=10246,Cmpd 9911, '
+            '+PASEF(904.4957), 52.9eV, 42.9+-0.4min, 1/K0=1.107, #6994-7104"',
+            None,
+            'File:"20250314_0313prep_BSA1_59ev95ev_BD1_1_480.d",NativeID:"scan=10246,Cmpd 9911, '
+            '+PASEF(904.4957), 52.9eV, 42.9+-0.4min, 1/K0=1.107, #6994-7104"',
+        ),
+        # DTA file names (PRIDE deposit PXD043563)
+        (
+            "20220316_EXPL0_LC12_IAH_collab_SH_XL_SHA-GluC_01.10058.10058.6.4.dta",
+            10058,
+            "20220316_EXPL0_LC12_IAH_collab_SH_XL_SHA-GluC_01",
+        ),
+        ("run.2210.2212.3.dta", 2210, "run"),
+        ("run.1.2210.2212.3.dta", 2210, "run.1"),
+        # a scan number written as a decimal number (PRIDE deposit PXD039606)
+        ("48443.0", 48443, ""),
+        ("48443.0~run", 48443, "run"),
+        # values no scan number can be read from: the whole value identifies the spectrum
+        ('scan File:"run.raw"', None, 'scan File:"run.raw"'),
+        ("(-1) spectrum 12~run", None, "spectrum 12~run"),
+        ("48443.5", None, "48443.5"),
+        ('(-1) scan File:"run.raw"', None, 'scan File:"run.raw"'),
+        # a Thermo spectrum title followed by "~run"
+        (
+            'run.1633.1633.4 File:"run.raw", NativeID:"controllerType=0 scan=1633"~run',
+            1633,
+            "run",
+        ),
+        # a timsTOF spectrum title without "~run": its number is still not a scan number
+        (
+            'run.10158.10158.3 File:"run.d", NativeID:"merged=54255 frame=15456"',
+            None,
+            'run.10158.10158.3 File:"run.d", NativeID:"merged=54255 frame=15456"',
+        ),
+        # a PASEF native ID after a spectrum title: no scan number
+        (
+            'run.11.11.3 File:"run.d", NativeID:"scan=11,Cmpd 9911, +PASEF(904.4957)"',
+            None,
+            'run.11.11.3 File:"run.d", NativeID:"scan=11,Cmpd 9911, +PASEF(904.4957)"',
+        ),
+        # a Bruker title whose native ID gives the same scan number: read as before
+        ('run.10158.10158.3 File:"run.d", NativeID:"scan=10158"', 10158, "run"),
+        # a "~" within the quoted file name
+        (
+            'run.10.10.3 File:"C:\\RAW~1\\run.raw", NativeID:"controllerType=0 scan=10"~run',
+            10,
+            "run",
+        ),
+        # DTA name whose numbers give a first scan after the last in both readings
+        ("run.9.3.2.1.dta", None, "run.9.3.2.1.dta"),
+        ("7755.0-7760.0", 7755, ""),
+        ("0.0", 0, ""),
+        ("+5", 5, ""),
     ],
 )
 def test10(scan_nr_and_file, scan_nr, spectrum_file):
@@ -588,13 +655,6 @@ def test10(scan_nr_and_file, scan_nr, spectrum_file):
 
     assert __get_merox_scan_number(scan_nr_and_file) == scan_nr
     assert __get_merox_spectrum_file(scan_nr_and_file) == spectrum_file
-
-
-def test11():
-    from pyXLMS.parser._parser_xldbse_merox import __get_merox_scan_number
-
-    with pytest.raises(RuntimeError, match="Could not scan number from"):
-        _ = __get_merox_scan_number('scan File:"run.raw"')
 
 
 def test_merox_sciex_spectrum_titles():
@@ -628,10 +688,48 @@ def test_merox_sciex_spectrum_titles():
     assert best[0]["score"] == pytest.approx(151)
 
 
-def test_merox_scan_number_of_title_and_native_id_differ():
+@pytest.mark.parametrize(
+    "value",
+    [
+        'run.1633.1633.4 File:"run.raw", NativeID:"controllerType=0 scan=1634"',
+        'run.1633.1633.4 File:"run.raw", NativeID:"controllerType=0 scan=1634"~run',
+        'run.10.10.3 File:"C:\\RAW~1\\run.raw", NativeID:"controllerType=0 scan=11"',
+    ],
+)
+def test_merox_scan_number_of_title_and_native_id_differ(value):
     from pyXLMS.parser._parser_xldbse_merox import __get_merox_scan_number
+    from pyXLMS.parser._parser_xldbse_merox import __get_merox_spectrum_file
 
     with pytest.raises(RuntimeError, match="Could not scan number from"):
-        _ = __get_merox_scan_number(
-            'run.1633.1633.4 File:"run.raw", NativeID:"controllerType=0 scan=1634"'
-        )
+        _ = __get_merox_scan_number(value)
+    with pytest.raises(RuntimeError, match="Could not spectrum file name from"):
+        _ = __get_merox_spectrum_file(value)
+
+
+def test_merox_timstof_dta_and_decimal_scan_numbers():
+    # Bruker timsTOF titles (PRIDE deposits PXD067659, PXD064795), a DTA name (PXD043563)
+    # and a scan number read as a decimal number (PXD039606) in one table
+    import io
+    from pyXLMS.parser import read_merox
+
+    titles = [
+        '(-1) run.10158.10158.3 File:"run.d", NativeID:"merged=54255 frame=15456"~run',
+        'File:"run.d",NativeID:"scan=10246,Cmpd 9911, +PASEF(904.4957), 52.9eV"',
+        "run.10058.10058.6.4.dta",
+        "48443.0",
+    ]
+    with open(MEROX1, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    rows = [lines[0]]
+    for line, title in zip(lines[1:5], titles):
+        cells = line.split(";")
+        cells[14] = title
+        rows.append(";".join(cells))
+    pr = read_merox(io.BytesIO("\n".join(rows).encode("utf-8")), crosslinker="DSS")
+    csms = pr["crosslink-spectrum-matches"]
+    assert [(csm["scan_nr"], csm["spectrum_file"]) for csm in csms] == [
+        (None, titles[0][5:]),
+        (None, titles[1]),
+        (10058, "run"),
+        (48443, ""),
+    ]
